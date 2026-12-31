@@ -140,6 +140,11 @@ impl<'a> Predicate<'a> {
             Predicate::StartsWith(v) => {
                 if let Some(string_view_array) = array.as_any().downcast_ref::<StringViewArray>() {
                     let nulls = string_view_array.logical_nulls();
+                    if v.len() <= 4 {
+                        let values =
+                            starts_with_inline_prefix(string_view_array.views(), v, negate);
+                        return BooleanArray::new(values, nulls);
+                    }
                     let values = BooleanBuffer::from(
                         string_view_array
                             .prefix_bytes_iter(v.len())
@@ -267,6 +272,25 @@ fn ordered_literals_match(
 
 fn equals_bytes(lhs: &[u8], rhs: &[u8], byte_eq_kernel: impl Fn((&u8, &u8)) -> bool) -> bool {
     lhs.len() == rhs.len() && zip(lhs, rhs).all(byte_eq_kernel)
+}
+
+/// Special case of `starts_with` for a needle of at most four bytes, which every
+/// view stores inline after its length, also when the string itself does not fit
+fn starts_with_inline_prefix(views: &[u128], needle: &str, negate: bool) -> BooleanBuffer {
+    let needle_len = needle.len() as u32;
+    let mut prefix = [0; 4];
+    prefix[..needle.len()].copy_from_slice(needle.as_bytes());
+    let prefix = u32::from_le_bytes(prefix);
+    let mask = u32::MAX.checked_shr(32 - needle_len * 8).unwrap_or(0);
+    views
+        .iter()
+        .map(|&view| {
+            // Unused inline bytes are zero, so without the length "a" would start with "a\0"
+            let matches = (view as u32 >= needle_len) & ((view >> 32) as u32 & mask == prefix);
+            matches != negate
+        })
+        .collect::<Vec<_>>()
+        .into()
 }
 
 /// This is faster than `str::starts_with` for small strings.

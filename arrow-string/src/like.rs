@@ -1656,6 +1656,33 @@ mod tests {
         ]
     );
 
+    #[test]
+    fn test_utf8_view_like_inline_prefix() {
+        let values = [
+            Some("sliced off"),
+            Some("a"),
+            Some("a\0"),
+            None,
+            Some("abcd"),
+            Some("abcd long string longer than 12 bytes"),
+            Some("éa"),
+        ];
+        let array = StringViewArray::from_iter(values).slice(1, 6);
+        for prefix in ["", "a", "a\0", "abcd", "é"] {
+            let pattern = StringViewArray::new_scalar(format!("{prefix}%"));
+            for (negate, result) in [
+                (false, like(&array, &pattern)),
+                (true, nlike(&array, &pattern)),
+            ] {
+                let expected: BooleanArray = values[1..]
+                    .iter()
+                    .map(|v| v.map(|v| v.starts_with(prefix) != negate))
+                    .collect();
+                assert_eq!(result.unwrap(), expected, "{prefix:?}");
+            }
+        }
+    }
+
     #[rstest]
     #[case::like(like)]
     #[case::ilike(ilike)]
